@@ -67,7 +67,7 @@ export async function readAllowance(
     return present(provider, unknownSignIn(provider, cause), runtime.now())
   }
   if (!connection) return null
-  const entry =entryFor(`${provider.id}:${connectionKey(connection)}`, runtime.entries)
+  const entry = entryFor(`${provider.id}:${connectionKey(connection)}`, runtime.entries)
   if (!entry.inFlight && runtime.now() >= entry.nextReadAt)
     entry.inFlight = refresh(entry, { provider, connection, connections, runtime }).finally(() => {
       entry.inFlight = null
