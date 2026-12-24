@@ -51,13 +51,17 @@ export interface AllowancesResponse {
   readonly providers: readonly ProviderAllowance[]
 }
 
+/** `cause` can hold provider text, so it is never logged or returned. */
 export class ReadFailure extends Error {
+  readonly retryAfterMs: number | null
+
   constructor(
     readonly code: ProblemCode,
     message: string,
-    readonly retryAfterMs: number | null = null,
+    { retryAfterMs = null, cause }: { readonly retryAfterMs?: number | null; readonly cause?: unknown } = {},
   ) {
-    super(message)
+    super(message, { cause })
+    this.retryAfterMs = retryAfterMs
   }
 }
 

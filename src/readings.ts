@@ -60,9 +60,14 @@ export async function readAllowance(
   connections: Connections,
   runtime: Runtime,
 ): Promise<ProviderAllowance | null> {
-  const connection = await connections.active(provider.id)
+  let connection: Connection | undefined
+  try {
+    connection = await connections.active(provider.id)
+  } catch (cause) {
+    return present(provider, unknownSignIn(provider, cause), runtime.now())
+  }
   if (!connection) return null
-  const entry = entryFor(`${provider.id}:${connectionKey(connection)}`, runtime.entries)
+  const entry =entryFor(`${provider.id}:${connectionKey(connection)}`, runtime.entries)
   if (!entry.inFlight && runtime.now() >= entry.nextReadAt)
     entry.inFlight = refresh(entry, { provider, connection, connections, runtime }).finally(() => {
       entry.inFlight = null
@@ -74,12 +79,27 @@ export async function readAllowance(
 const connectionKey = (connection: Connection) =>
   connection.type === "credential" ? `credential:${connection.id}` : `env:${connection.name}`
 
+const emptyEntry = (): Entry => ({
+  label: null,
+  reading: null,
+  problem: null,
+  failures: 0,
+  nextReadAt: 0,
+  inFlight: null,
+})
+
 function entryFor(key: string, entries: Entries): Entry {
   const existing = entries.get(key)
   if (existing) return existing
-  const entry: Entry = { label: null, reading: null, problem: null, failures: 0, nextReadAt: 0, inFlight: null }
+  const entry = emptyEntry()
   entries.set(key, entry)
   return entry
+}
+
+/** Without the sign-in no kept reading can be chosen, and no provider was called, so there is no wait. */
+function unknownSignIn(provider: Provider, cause: unknown): Entry {
+  const failure = new ReadFailure("provider_error", `${provider.name}'s active sign-in could not be read`, { cause })
+  return { ...emptyEntry(), problem: problem(failure, null) }
 }
 
 interface Refresh {
@@ -104,7 +124,7 @@ async function refresh(entry: Entry, { provider, connection, connections, runtim
     const failure =
       error instanceof ReadFailure
         ? error
-        : new ReadFailure("unexpected_response", `${provider.name} could not be read`)
+        : new ReadFailure("unexpected_response", `${provider.name} could not be read`, { cause: error })
     if (UNAVAILABLE.has(failure.code)) entry.reading = null
     hold(entry, failure, runtime)
   }
@@ -118,7 +138,7 @@ function hold(entry: Entry, failure: ReadFailure, runtime: Runtime): void {
   entry.problem = problem(failure, entry.nextReadAt)
 }
 
-const problem = ({ code, message }: ReadFailure, retryAt: number): Problem => ({ code, message, retryAt })
+const problem = ({ code, message }: ReadFailure, retryAt: number | null): Problem => ({ code, message, retryAt })
 
 async function resolveSignIn<T>(provider: Provider, resolving: Promise<T | undefined>, signal: AbortSignal): Promise<T> {
   const timedOut = new Promise<never>((_, reject) => {
@@ -140,8 +160,8 @@ const REFUSED_REFRESH = /Request failed: 40[013]\b|has expired or was revoked/
 function signInFailure(provider: Provider, error: unknown): ReadFailure {
   for (let cause = error; cause instanceof Error; cause = cause.cause)
     if (REFUSED_REFRESH.test(cause.message))
-      return new ReadFailure("sign_in_expired", `${provider.name}'s sign-in has expired`)
-  return new ReadFailure("provider_error", `${provider.name}'s sign-in could not be refreshed`)
+      return new ReadFailure("sign_in_expired", `${provider.name}'s sign-in has expired`, { cause: error })
+  return new ReadFailure("provider_error", `${provider.name}'s sign-in could not be refreshed`, { cause: error })
 }
 
 function present(provider: Provider, { label, reading, problem }: Entry, now: number): ProviderAllowance {

@@ -82,10 +82,17 @@ function nextReset(period: unknown, now: number): number | null {
   return null
 }
 
+// A 403 is not a refused sign-in: `/credits` gives it to a working key without account access.
+const refusedSignIn = ({ code }: ReadFailure) => code === "sign_in_expired" || code === "credential_unsupported"
+
 function bothFailed(key: unknown, credits: unknown): ReadFailure {
-  const { code, message, retryAfterMs } = asFailure(key)
-  const waits = [retryAfterMs, asFailure(credits).retryAfterMs].filter((wait) => wait !== null)
-  return new ReadFailure(code, message, waits.length ? Math.max(...waits) : null)
+  const failures = [asFailure(key), asFailure(credits)] as const
+  const reported = failures.find(refusedSignIn) ?? failures[0]
+  const waits = failures.map((failure) => failure.retryAfterMs).filter((wait) => wait !== null)
+  return new ReadFailure(reported.code, reported.message, {
+    retryAfterMs: waits.length ? Math.max(...waits) : null,
+    cause: reported,
+  })
 }
 
-const asFailure = (reason: unknown) => (reason instanceof ReadFailure ? reason : unexpectedResponse(NAME))
+const asFailure = (reason: unknown) => (reason instanceof ReadFailure ? reason : unexpectedResponse(NAME, reason))

@@ -107,9 +107,10 @@ function spendLimit(value: unknown): Balance[] {
   ]
 }
 
+/** Whole milliseconds: the client refuses a response that holds a fraction. */
 function milliseconds(seconds: unknown): number | null {
   const value = numeric(seconds)
-  return value === null ? null : value * 1000
+  return value === null ? null : Math.round(value * 1000)
 }
 
 function durationLabel(durationMs: number): string {

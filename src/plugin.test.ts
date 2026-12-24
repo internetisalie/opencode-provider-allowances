@@ -146,6 +146,7 @@ let entries: Runtime["entries"]
 let replies: Record<string, Reply>
 let requests: { readonly path: string; readonly headers: Headers }[]
 let signIns: Record<string, SignIn>
+let active: (id: string) => Promise<Connection | undefined>
 let server: ReturnType<typeof Bun.serve>
 
 beforeEach(() => {
@@ -155,6 +156,7 @@ beforeEach(() => {
   entries = new Map()
   requests = []
   signIns = {}
+  active = async (id) => signIns[id]?.connection
   replies = {
     "/codex/usage": () => json(codexBody()),
     "/openrouter/key": () => json(keyBody),
@@ -176,13 +178,13 @@ afterEach(() => server.stop(true))
 const paths = () => requests.map((request) => request.path).sort()
 
 /** Sets the plugin up as one project directory does and returns its registered route handler. */
-async function openDirectory(create = createPlugin) {
+async function openDirectory(options: PluginContext["options"] = {}) {
   let handler: ((request: Request) => Response | Promise<Response>) | undefined
   const context: PluginContext = {
-    options: { codexBaseURL: `${server.url}codex/`, openrouterBaseURL: `${server.url}openrouter` },
+    options: { codexBaseURL: `${server.url}codex/`, openrouterBaseURL: `${server.url}openrouter`, ...options },
     integration: {
       connection: {
-        active: async (id) => signIns[id]?.connection,
+        active: (id) => active(id),
         resolve: async (connection) =>
           Object.values(signIns)
             .find((signIn) => signIn.connection === connection)
@@ -196,7 +198,7 @@ async function openDirectory(create = createPlugin) {
       },
     },
   }
-  await create(() => ({ now: () => now, random: () => jitter, timeout: () => timeout(), entries })).setup(context)
+  await createPlugin(() => ({ now: () => now, random: () => jitter, timeout: () => timeout(), entries })).setup(context)
   if (!handler) throw new Error("the plugin registered no route handler")
   const registered = handler
   return (path = "/allowances", init?: RequestInit) => Promise.resolve(registered(new Request(`http://host${path}`, init)))
@@ -226,6 +228,63 @@ describe("route", () => {
     const body = await read(await openDirectory())
     expect(body).toEqual({ version: 1, providers: [codexOk, openRouterOk] })
     expect(JSON.stringify(body)).not.toMatch(/access-|refresh-|account-|key-k|sk-or|cred_|@/)
+  })
+
+  test("a sign-in OpenCode cannot look up is an error beside the other provider", async () => {
+    signIns = { openai: codexSignIn("a"), openrouter: keySignIn("k") }
+    active = async (id) => {
+      if (id === "openai") throw new Error("invented lookup failure")
+      return signIns[id]?.connection
+    }
+    expect((await read(await openDirectory())).providers).toEqual([
+      {
+        ...codexOk,
+        status: "error",
+        readAt: null,
+        account: { label: null, plan: null },
+        windows: [],
+        balances: [],
+        problem: {
+          code: "provider_error",
+          message: "ChatGPT's active sign-in could not be read",
+          retryAt: null,
+        },
+      },
+      openRouterOk,
+    ])
+  })
+})
+
+describe("options", () => {
+  const invalid = [4451, "", "/invented/path"].flatMap((value) => [
+    ["codexBaseURL", value] as const,
+    ["openrouterBaseURL", value] as const,
+  ])
+  test.each(invalid)("%s set to %p stops the plugin from starting", async (name, value) => {
+    const failure = await openDirectory({ [name]: value }).then(
+      () => null,
+      (error: Error) => error.message,
+    )
+    expect(failure).toBe(`The option ${name} is not valid: remove it, or give an absolute http or https URL`)
+  })
+
+  test("the real providers are used when neither is set", async () => {
+    const urls: string[] = []
+    const fetching = spyOn(globalThis, "fetch").mockImplementation((async (url: string) => {
+      urls.push(url)
+      return json({}, 500)
+    }) as unknown as typeof fetch)
+    try {
+      signIns = { openai: codexSignIn("a"), openrouter: keySignIn("k") }
+      await read(await openDirectory({ codexBaseURL: undefined, openrouterBaseURL: undefined }))
+    } finally {
+      fetching.mockRestore()
+    }
+    expect(urls.sort()).toEqual([
+      "https://chatgpt.com/backend-api/codex/usage",
+      "https://openrouter.ai/api/v1/credits",
+      "https://openrouter.ai/api/v1/key",
+    ])
   })
 })
 
@@ -262,6 +321,22 @@ describe("ChatGPT", () => {
         ],
         balances: [{ ...codexReading.balances[0], remaining: null, unlimited: true }],
       },
+    ])
+  })
+
+  test("rounds fractional seconds to whole milliseconds", async () => {
+    signIns = { openai: codexSignIn("a") }
+    replies["/codex/usage"] = () =>
+      json({
+        rate_limit: {
+          primary_window: { limit_window_seconds: 18_000.0004, reset_at: 1_798_150_000.1234 },
+          secondary_window: { limit_window_seconds: 604_799.9996, reset_at: 1_798_500_000.0006 },
+        },
+      })
+    const { providers } = await read(await openDirectory())
+    expect(providers[0]?.windows.map(({ durationMs, resetsAt }) => [durationMs, resetsAt])).toEqual([
+      [18_000_000, 1_798_150_000_123],
+      [604_800_000, 1_798_500_000_001],
     ])
   })
 
@@ -457,6 +532,22 @@ describe("a failed read", () => {
           retryAt: now + 15 * MINUTE,
         },
       },
+    ])
+  })
+
+  test.each([
+    [401, "unavailable", "sign_in_expired", "OpenRouter rejected the sign-in"],
+    [403, "stale", "provider_error", "OpenRouter returned 500"],
+  ])("an OpenRouter key failing with 500 beside a balance failing with %p is %s", async (credits, status, code, message) => {
+    signIns = { openrouter: keySignIn("k") }
+    const call = await openDirectory()
+    await read(call)
+    now += 5 * MINUTE
+    replies["/openrouter/key"] = () => json({}, 500)
+    replies["/openrouter/credits"] = () => json({}, credits)
+    const kept = status === "stale" ? {} : { readAt: null, balances: [] }
+    expect((await read(call)).providers).toEqual([
+      { ...openRouterOk, status, ...kept, problem: { code, message, retryAt: now + 5 * MINUTE } } as never,
     ])
   })
 

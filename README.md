@@ -23,8 +23,11 @@ OpenCode configuration.
   project directory of the server process.
 - After a failure, not before `retryAt`: `Retry-After` when a 429 carries it, and otherwise 5 minutes,
   doubling to 1 hour, plus up to 20%. Never less than 5 minutes.
-- Until then the last good reading is returned as `stale`, with its own `readAt`, unless the provider
-  refused the sign-in.
+- When a provider could not be read at all, its last good reading is returned as `stale`, with its own
+  `readAt`, unless the provider refused the sign-in.
+- When only one of OpenRouter's two figures could be read, the entry is `ok`, shows that figure and
+  carries the problem. The earlier value of the other figure is not shown. If the next read is more
+  than 5 minutes away, the entry becomes `stale` once the figure is 5 minutes old.
 
 Readings are kept in memory, so a server restart clears them.
 
@@ -35,7 +38,8 @@ Readings are kept in memory, so a server restart clears them.
 | `codexBaseURL` | `https://chatgpt.com/backend-api/codex` |
 | `openrouterBaseURL` | `https://openrouter.ai/api/v1` |
 
-The sign-in is sent to these addresses. Change them only to test against a stand-in.
+The sign-in is sent to these addresses. Change them only to test against a stand-in. A value that is
+not an absolute http or https URL stops the plugin from starting.
 
 ## Development
 

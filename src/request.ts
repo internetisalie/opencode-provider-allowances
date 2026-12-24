@@ -16,8 +16,8 @@ export async function getJson(request: JsonRequest): Promise<Record<string, unkn
   return body
 }
 
-export const unexpectedResponse = (provider: string) =>
-  new ReadFailure("unexpected_response", `${provider} returned a response this plugin does not understand`)
+export const unexpectedResponse = (provider: string, cause?: unknown) =>
+  new ReadFailure("unexpected_response", `${provider} returned a response this plugin does not understand`, { cause })
 
 export const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value)
@@ -45,9 +45,9 @@ async function send({ provider, url, headers, signal }: JsonRequest): Promise<Re
   try {
     const response = await fetch(url, { headers, signal, redirect: "manual" })
     return { status: response.status, headers: response.headers, text: await response.text() }
-  } catch {
-    if (signal.aborted) throw new ReadFailure("timeout", `${provider} did not answer in time`)
-    throw new ReadFailure("provider_error", `${provider} could not be reached`)
+  } catch (cause) {
+    if (signal.aborted) throw new ReadFailure("timeout", `${provider} did not answer in time`, { cause })
+    throw new ReadFailure("provider_error", `${provider} could not be reached`, { cause })
   }
 }
 
@@ -58,11 +58,9 @@ function refusal({ provider, now }: JsonRequest, { status, headers, text }: Repl
   if (status === 401) return new ReadFailure("sign_in_expired", `${provider} rejected the sign-in`)
   if (status === 403) return new ReadFailure("permission_denied", `${provider} does not let this account read it`)
   if (status === 429)
-    return new ReadFailure(
-      "rate_limited",
-      `${provider} is limiting requests`,
-      retryAfter(headers.get("retry-after"), now()),
-    )
+    return new ReadFailure("rate_limited", `${provider} is limiting requests`, {
+      retryAfterMs: retryAfter(headers.get("retry-after"), now()),
+    })
   return new ReadFailure("provider_error", `${provider} returned ${status}`)
 }
 

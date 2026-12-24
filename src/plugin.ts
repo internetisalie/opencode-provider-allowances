@@ -24,8 +24,8 @@ export const createPlugin = (runtime: () => Runtime = serverRuntime) => ({
   id: "opencode-provider-allowances",
   setup: async ({ options, integration, http }: PluginContext): Promise<Cleanup | void> => {
     const providers = [
-      codexProvider(baseURL(options.codexBaseURL, CODEX_BASE_URL)),
-      openRouterProvider(baseURL(options.openrouterBaseURL, OPENROUTER_BASE_URL)),
+      codexProvider(baseURL(options, "codexBaseURL", CODEX_BASE_URL)),
+      openRouterProvider(baseURL(options, "openrouterBaseURL", OPENROUTER_BASE_URL)),
     ]
     const shared = runtime()
     await http.register({
@@ -36,8 +36,13 @@ export const createPlugin = (runtime: () => Runtime = serverRuntime) => ({
 
 export default createPlugin()
 
-const baseURL = (option: unknown, fallback: string) =>
-  typeof option === "string" ? option.replace(/\/+$/, "") : fallback
+function baseURL(options: PluginContext["options"], name: string, fallback: string): string {
+  const value: unknown = options[name]
+  if (value === undefined) return fallback
+  if (typeof value !== "string" || !/^https?:\/\//i.test(value) || !URL.canParse(value))
+    throw new Error(`The option ${name} is not valid: remove it, or give an absolute http or https URL`)
+  return value.replace(/\/+$/, "")
+}
 
 async function respond(request: Request, read: () => Promise<AllowancesResponse>): Promise<Response> {
   if (new URL(request.url).pathname !== "/allowances") return Response.json({ error: "Not found" }, { status: 404 })
