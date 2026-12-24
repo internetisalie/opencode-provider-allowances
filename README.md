@@ -2,3 +2,39 @@
 
 An OpenCode server plugin that reports the plan, usage windows, resets and balances of the account
 OpenCode is using at each model provider.
+
+`GET /api/plugins/opencode-provider-allowances/allowances`, behind the server's password, returns
+`{ "version": 1, "providers": [...] }`. `src/types.ts` defines the response. Times are epoch
+milliseconds, and a value the provider did not give is null.
+
+| Provider | Sign-ins it can read | What it reports |
+|---|---|---|
+| `openai` | Codex browser and Codex device code | plan, usage windows, credits, individual spend limit |
+| `openrouter` | API key, stored or from the environment | the key's own limit, the prepaid balance |
+
+Only the sign-in OpenCode has active is read. One the provider refuses is reported as `unavailable`.
+A provider with no sign-in is left out, and so is an OpenRouter key set only as `apiKey` in the
+OpenCode configuration.
+
+## When a provider is called
+
+- Only when the route is called, and at most once in 5 minutes for each sign-in, across every
+  project directory of the server process.
+- After a failure, not before `retryAt`: `Retry-After` when a 429 carries it, and otherwise 5 minutes,
+  doubling to 1 hour, plus up to 20%. Never less than 5 minutes.
+- Until then the last good reading is returned as `stale`, with its own `readAt`.
+
+Readings are kept in memory, so a server restart clears them.
+
+## Options
+
+| Option | Default |
+|---|---|
+| `codexBaseURL` | `https://chatgpt.com/backend-api/codex` |
+| `openrouterBaseURL` | `https://openrouter.ai/api/v1` |
+
+The sign-in is sent to these addresses. Change them only to test against a stand-in.
+
+## Development
+
+`bun install`, `bun test` and `bun run typecheck`.

@@ -1,0 +1,31 @@
+{
+  "name": "@internetisalie/opencode-provider-allowances",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Reports the remaining allowance of each model provider account OpenCode is using",
+  "author": "internetisalie",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/internetisalie/opencode-provider-allowances.git"
+  },
+  "type": "module",
+  "module": "server.ts",
+  "exports": {
+    ".": "./server.ts",
+    "./server": "./server.ts"
+  },
+  "files": [
+    "server.ts",
+    "src/*.ts",
+    "!src/*.test.ts"
+  ],
+  "scripts": {
+    "test": "bun test",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@opencode/plugin": "2.6.4",
+    "@types/bun": "1.3.14",
+    "typescript": "5.9.3"
+  }
+}
