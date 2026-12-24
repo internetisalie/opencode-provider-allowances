@@ -13,7 +13,7 @@ export const openRouterProvider = (baseURL: string): Provider => ({
       readData(`${baseURL}/key`, context).then((data) => keyCap(data, context.now())),
       readData(`${baseURL}/credits`, context).then(prepaidBalance),
     ])
-    if (cap.status === "rejected" && prepaid.status === "rejected") throw longestWait(cap.reason, prepaid.reason)
+    if (cap.status === "rejected" && prepaid.status === "rejected") throw bothFailed(cap.reason, prepaid.reason)
     const rejected = [cap, prepaid].find((result) => result.status === "rejected")
     return {
       plan: null,
@@ -82,9 +82,10 @@ function nextReset(period: unknown, now: number): number | null {
   return null
 }
 
-function longestWait(first: unknown, second: unknown): ReadFailure {
-  const [a, b] = [asFailure(first), asFailure(second)]
-  return (b.retryAfterMs ?? 0) > (a.retryAfterMs ?? 0) ? b : a
+function bothFailed(key: unknown, credits: unknown): ReadFailure {
+  const { code, message, retryAfterMs } = asFailure(key)
+  const waits = [retryAfterMs, asFailure(credits).retryAfterMs].filter((wait) => wait !== null)
+  return new ReadFailure(code, message, waits.length ? Math.max(...waits) : null)
 }
 
 const asFailure = (reason: unknown) => (reason instanceof ReadFailure ? reason : unexpectedResponse(NAME))

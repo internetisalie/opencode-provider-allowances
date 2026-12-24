@@ -105,6 +105,7 @@ async function refresh(entry: Entry, { provider, connection, connections, runtim
       error instanceof ReadFailure
         ? error
         : new ReadFailure("unexpected_response", `${provider.name} could not be read`)
+    if (UNAVAILABLE.has(failure.code)) entry.reading = null
     hold(entry, failure, runtime)
   }
 }

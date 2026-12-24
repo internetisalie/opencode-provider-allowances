@@ -1,6 +1,6 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test"
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test"
 import { createPlugin, type PluginContext } from "./plugin"
-import { sharedEntries, type Runtime } from "./readings"
+import { serverRuntime, sharedEntries, type Runtime } from "./readings"
 import type { AllowancesResponse, Connection, Credential } from "./types"
 
 const MINUTE = 60_000
@@ -380,7 +380,7 @@ describe("a failed read", () => {
     ],
   ]
 
-  test.each(cases)("%s is reported beside the other provider, then stale", async (_, reply, status, code, message) => {
+  test.each(cases)("%s is reported beside the other provider, and after a good reading", async (_, reply, status, code, message) => {
     signIns = { openai: codexSignIn("a"), openrouter: keySignIn("k") }
     const good = replies["/codex/usage"]!
     replies["/codex/usage"] = reply
@@ -405,12 +405,66 @@ describe("a failed read", () => {
 
     now += 5 * MINUTE
     replies["/codex/usage"] = reply
-    expect((await read(call)).providers[0]).toEqual({
+    const problem = { code, message, retryAt: now + 5 * MINUTE }
+    expect((await read(call)).providers[0]).toEqual(
+      (status === "unavailable" ? { ...failed, problem } : { ...codexOk, status: "stale", readAt, problem }) as never,
+    )
+  })
+
+  test("a refused sign-in drops the good reading until a read succeeds", async () => {
+    signIns = { openai: codexSignIn("a") }
+    const good = replies["/codex/usage"]!
+    const call = await openDirectory()
+    expect((await read(call)).providers).toEqual([codexOk])
+
+    now += 5 * MINUTE
+    const retryAt = now + 5 * MINUTE
+    replies["/codex/usage"] = () => json({}, 401)
+    const refused = {
       ...codexOk,
-      status: "stale",
-      readAt,
-      problem: { code, message, retryAt: now + 5 * MINUTE } as never,
-    })
+      status: "unavailable",
+      readAt: null,
+      account: { label: "Codex browser", plan: null },
+      windows: [],
+      balances: [],
+      problem: { code: "sign_in_expired", message: "ChatGPT rejected the sign-in", retryAt },
+    } as const
+    expect((await read(call)).providers).toEqual([refused])
+
+    replies["/codex/usage"] = good
+    now = retryAt - 1
+    expect((await read(call)).providers).toEqual([refused])
+    now = retryAt
+    expect((await read(call)).providers).toEqual([{ ...codexOk, readAt: retryAt }])
+  })
+
+  test("a refused OpenRouter key is unavailable, and waits out the balance's Retry-After", async () => {
+    signIns = { openrouter: keySignIn("k") }
+    const call = await openDirectory()
+    await read(call)
+    now += 5 * MINUTE
+    replies["/openrouter/key"] = () => json({}, 401)
+    replies["/openrouter/credits"] = () => json({}, 429, { "retry-after": "900" })
+    expect((await read(call)).providers).toEqual([
+      {
+        ...openRouterOk,
+        status: "unavailable",
+        readAt: null,
+        balances: [],
+        problem: {
+          code: "sign_in_expired",
+          message: "OpenRouter rejected the sign-in",
+          retryAt: now + 15 * MINUTE,
+        },
+      },
+    ])
+  })
+
+  test("each read in the server is limited to 10 seconds", () => {
+    const limit = spyOn(AbortSignal, "timeout")
+    serverRuntime().timeout()
+    expect(limit.mock.calls).toEqual([[10_000]])
+    limit.mockRestore()
   })
 
   test("a provider that does not answer in time is a timeout", async () => {

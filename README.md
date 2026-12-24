@@ -12,7 +12,8 @@ milliseconds, and a value the provider did not give is null.
 | `openai` | Codex browser and Codex device code | plan, usage windows, credits, individual spend limit |
 | `openrouter` | API key, stored or from the environment | the key's own limit, the prepaid balance |
 
-Only the sign-in OpenCode has active is read. One the provider refuses is reported as `unavailable`.
+Only the sign-in OpenCode has active is read. One the provider refuses is reported as `unavailable`,
+with no earlier reading.
 A provider with no sign-in is left out, and so is an OpenRouter key set only as `apiKey` in the
 OpenCode configuration.
 
@@ -22,7 +23,8 @@ OpenCode configuration.
   project directory of the server process.
 - After a failure, not before `retryAt`: `Retry-After` when a 429 carries it, and otherwise 5 minutes,
   doubling to 1 hour, plus up to 20%. Never less than 5 minutes.
-- Until then the last good reading is returned as `stale`, with its own `readAt`.
+- Until then the last good reading is returned as `stale`, with its own `readAt`, unless the provider
+  refused the sign-in.
 
 Readings are kept in memory, so a server restart clears them.
 
