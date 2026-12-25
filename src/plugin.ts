@@ -36,11 +36,13 @@ export const createPlugin = (runtime: () => Runtime = serverRuntime) => ({
       tools.add({
         name: "provider_allowances",
         description:
-          "Read usage windows, reset times and balances for ChatGPT (openai) and OpenRouter. Omit provider for all signed-in providers. Times are Unix milliseconds.",
+          "Read usage windows, reset times and balances for ChatGPT (openai) and OpenRouter. Pass {} for all signed-in providers. The only accepted field is provider. Times are Unix milliseconds.",
         input: {
           type: "object",
           properties: { provider: { type: "string", enum: ["openai", "openrouter"] } },
-          additionalProperties: false,
+          // Keep unknown keys through OpenCode's input repair and decoding so selectProviders
+          // can reject them. Otherwise a typo like { providers: ["openai"] } becomes {}.
+          additionalProperties: true,
         },
         execute: async (input) => {
           const selected = selectProviders(input, providers)

@@ -8,7 +8,8 @@ OpenCode is using at each model provider.
 The server plugin registers `provider_allowances` with OpenCode. It works with
 Desktop closed. Call it with `{}` for all signed-in providers, or request a
 single provider with `{"provider":"openai"}` or `{"provider":"openrouter"}`.
-Only the requested providers are queried.
+Only the requested providers are queried. The tool rejects unknown providers
+and extra fields such as `providers` or `account` before looking up any sign-in.
 
 The tool returns JSON text with the same version, usage windows and balances
 as the HTTP route below. It includes the plan and omits the account label.

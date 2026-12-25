@@ -308,13 +308,13 @@ describe("provider_allowances", () => {
     return { call, tool, execute, run }
   }
 
-  test("registers an optional provider selector", async () => {
+  test("registers an optional provider and preserves extra fields for validation", async () => {
     const { tool } = await openTool()
     expect(tool.description).toMatch(/\S/)
     expect(tool.input).toMatchObject({
       type: "object",
       properties: { provider: { type: "string", enum: ["openai", "openrouter"] } },
-      additionalProperties: false,
+      additionalProperties: true,
     })
     if ("required" in tool.input) expect(tool.input.required).toEqual([])
   })
@@ -326,8 +326,11 @@ describe("provider_allowances", () => {
       return undefined
     }
     const { execute } = await openTool()
-    await expect(execute({ provider: "other" })).rejects.toThrow()
-    await expect(execute({ provider: "openai", account: "other" })).rejects.toThrow()
+    await expect(execute({ provider: "other" })).rejects.toThrow("Expected provider to be openai or openrouter")
+    await expect(execute({ providers: ["openai"] })).rejects.toThrow("Expected an object with an optional provider")
+    await expect(execute({ provider: "openai", account: "other" })).rejects.toThrow(
+      "Expected an object with an optional provider",
+    )
     expect(lookups).toEqual([])
   })
 
