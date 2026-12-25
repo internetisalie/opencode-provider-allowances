@@ -2,6 +2,7 @@ import type { Cleanup, Context } from "@opencode/plugin/promise/plugin"
 import { codexProvider } from "./codex"
 import { openRouterProvider } from "./openrouter"
 import { readAllowance, serverRuntime, type Runtime } from "./readings"
+import { isRecord } from "./request"
 import type { AllowancesResponse, Connections, Provider, ProviderAllowance } from "./types"
 
 const CODEX_BASE_URL = "https://chatgpt.com/backend-api/codex"
@@ -18,23 +19,57 @@ export interface PluginContext {
   readonly options: Context["options"]
   readonly integration: { readonly connection: Connections }
   readonly http: HttpDomain
+  readonly tool: Pick<Context["tool"], "transform">
 }
 
 export const createPlugin = (runtime: () => Runtime = serverRuntime) => ({
   id: "opencode-provider-allowances",
-  setup: async ({ options, integration, http }: PluginContext): Promise<Cleanup | void> => {
+  setup: async ({ options, integration, http, tool }: PluginContext): Promise<Cleanup | void> => {
     const providers = [
       codexProvider(baseURL(options, "codexBaseURL", CODEX_BASE_URL)),
       openRouterProvider(baseURL(options, "openrouterBaseURL", OPENROUTER_BASE_URL)),
     ]
     const shared = runtime()
-    await http.register({
-      fetch: (request) => respond(request, () => readAll(providers, integration.connection, shared)),
+    const read = (selected: readonly Provider[] = providers) => readAll(selected, integration.connection, shared)
+    await http.register({ fetch: (request) => respond(request, read) })
+    await tool.transform((tools) => {
+      tools.add({
+        name: "provider_allowances",
+        description:
+          "Read usage windows, reset times and balances for ChatGPT (openai) and OpenRouter. Omit provider for all signed-in providers. Times are Unix milliseconds.",
+        input: {
+          type: "object",
+          properties: { provider: { type: "string", enum: ["openai", "openrouter"] } },
+          additionalProperties: false,
+        },
+        execute: async (input) => {
+          const selected = selectProviders(input, providers)
+          try {
+            const { version, providers: readings } = await read(selected)
+            return { content: JSON.stringify({ version, providers: readings.map(toolReading) }) }
+          } catch {
+            throw new Error("Could not read provider allowances")
+          }
+        },
+      })
     })
   },
 })
 
 export default createPlugin()
+
+function selectProviders(input: unknown, providers: readonly Provider[]): readonly Provider[] {
+  if (!isRecord(input) || Object.keys(input).some((key) => key !== "provider"))
+    throw new Error("Expected an object with an optional provider")
+  const { provider } = input
+  if (provider === undefined) return providers
+  if (provider !== "openai" && provider !== "openrouter") throw new Error("Expected provider to be openai or openrouter")
+  return providers.filter(({ id }) => id === provider)
+}
+
+function toolReading({ id, name, status, readAt, account, windows, balances, problem }: ProviderAllowance) {
+  return { id, name, status, readAt, account: { plan: account.plan }, windows, balances, problem }
+}
 
 function baseURL(options: PluginContext["options"], name: string, fallback: string): string {
   const value: unknown = options[name]

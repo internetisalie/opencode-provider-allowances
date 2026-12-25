@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test"
+import type { Info, ToolContext } from "@opencode/plugin/promise/tool"
 import { createPlugin, type PluginContext } from "./plugin"
 import { serverRuntime, sharedEntries, type Runtime } from "./readings"
 import type { AllowancesResponse, Connection, Credential } from "./types"
@@ -177,9 +178,10 @@ afterEach(() => server.stop(true))
 
 const paths = () => requests.map((request) => request.path).sort()
 
-/** Sets the plugin up as one project directory does and returns its registered route handler. */
-async function openDirectory(options: PluginContext["options"] = {}) {
+/** Collect the HTTP and tool registrations from a single project directory. */
+async function setupDirectory(options: PluginContext["options"] = {}) {
   let handler: ((request: Request) => Response | Promise<Response>) | undefined
+  const tools: Info[] = []
   const context: PluginContext = {
     options: { codexBaseURL: `${server.url}codex/`, openrouterBaseURL: `${server.url}openrouter`, ...options },
     integration: {
@@ -197,11 +199,30 @@ async function openDirectory(options: PluginContext["options"] = {}) {
         return { dispose: async () => undefined }
       },
     },
+    tool: {
+      transform: async (transform) => {
+        transform({
+          add: (tool) => tools.push(tool),
+          list: () => [],
+          get: () => undefined,
+          namespace: () => {},
+          update: () => {},
+          remove: () => {},
+        })
+        return { dispose: async () => undefined }
+      },
+    },
   }
   await createPlugin(() => ({ now: () => now, random: () => jitter, timeout: () => timeout(), entries })).setup(context)
   if (!handler) throw new Error("the plugin registered no route handler")
   const registered = handler
-  return (path = "/allowances", init?: RequestInit) => Promise.resolve(registered(new Request(`http://host${path}`, init)))
+  const call = (path = "/allowances", init?: RequestInit) =>
+    Promise.resolve(registered(new Request(`http://host${path}`, init)))
+  return { call, tools }
+}
+
+async function openDirectory(options?: PluginContext["options"]) {
+  return (await setupDirectory(options)).call
 }
 
 async function read(call: Awaited<ReturnType<typeof openDirectory>>) {
@@ -252,6 +273,169 @@ describe("route", () => {
       },
       openRouterOk,
     ])
+  })
+})
+
+describe("provider_allowances", () => {
+  const chatGPT = { ...codexOk, account: { plan: "pro" } }
+  const openRouter = { ...openRouterOk, account: { plan: null } }
+
+  async function openTool() {
+    const { call, tools } = await setupDirectory()
+    expect(tools.map(({ name }) => name)).toEqual(["provider_allowances"])
+    const tool = tools[0]!
+    const execute = (input: unknown) =>
+      tool.execute(input, {
+        sessionID: "ses_test" as ToolContext["sessionID"],
+        messageID: "msg_test" as ToolContext["messageID"],
+        agent: "test" as ToolContext["agent"],
+        id: "call_test" as ToolContext["id"],
+        signal: new AbortController().signal,
+        progress: async () => undefined,
+        tool: {
+          call: () => {
+            throw new Error("unexpected nested tool call")
+          },
+        },
+      })
+    const run = async (input: { provider?: "openai" | "openrouter" } = {}) => {
+      const result = await execute(input)
+      if (typeof result.content !== "string") throw new Error("expected JSON text from provider_allowances")
+      expect(result).toStrictEqual({ content: result.content })
+      expect(result.content).not.toMatch(/access-|refresh-|account-|key-k|sk-or|cred_|@|Codex browser|API key/)
+      return JSON.parse(result.content) as unknown
+    }
+    return { call, tool, execute, run }
+  }
+
+  test("registers an optional provider selector", async () => {
+    const { tool } = await openTool()
+    expect(tool.description).toMatch(/\S/)
+    expect(tool.input).toMatchObject({
+      type: "object",
+      properties: { provider: { type: "string", enum: ["openai", "openrouter"] } },
+      additionalProperties: false,
+    })
+    if ("required" in tool.input) expect(tool.input.required).toEqual([])
+  })
+
+  test("rejects unknown providers and extra arguments before looking up sign-ins", async () => {
+    const lookups: string[] = []
+    active = async (id) => {
+      lookups.push(id)
+      return undefined
+    }
+    const { execute } = await openTool()
+    await expect(execute({ provider: "other" })).rejects.toThrow()
+    await expect(execute({ provider: "openai", account: "other" })).rejects.toThrow()
+    expect(lookups).toEqual([])
+  })
+
+  test("reads both providers by default and leaves the HTTP account labels intact", async () => {
+    signIns = { openai: codexSignIn("a"), openrouter: keySignIn("k") }
+    const { call, run } = await openTool()
+    expect(await run()).toEqual({ version: 1, providers: [chatGPT, openRouter] })
+    expect(await read(call)).toEqual({ version: 1, providers: [codexOk, openRouterOk] })
+    expect(paths()).toEqual(["/codex/usage", "/openrouter/credits", "/openrouter/key"])
+  })
+
+  for (const provider of ["openai", "openrouter"] as const) {
+    test(`looks up and reads only ${provider} when selected`, async () => {
+      signIns = { openai: codexSignIn("a"), openrouter: keySignIn("k") }
+      const lookups: string[] = []
+      active = async (id) => {
+        lookups.push(id)
+        return signIns[id]?.connection
+      }
+      const { run } = await openTool()
+      expect(await run({ provider })).toEqual({ version: 1, providers: [provider === "openai" ? chatGPT : openRouter] })
+      expect(lookups).toEqual([provider])
+      expect(paths()).toEqual(provider === "openai" ? ["/codex/usage"] : ["/openrouter/credits", "/openrouter/key"])
+    })
+  }
+
+  test("returns an empty list without a sign-in and never falls back to another provider", async () => {
+    const { run } = await openTool()
+    expect(await run()).toEqual({ version: 1, providers: [] })
+    signIns = { openai: codexSignIn("a") }
+    expect(await run({ provider: "openrouter" })).toEqual({ version: 1, providers: [] })
+    expect(requests).toEqual([])
+  })
+
+  test("overlapping HTTP and tool calls share one in-flight read across directories", async () => {
+    const signIn = codexSignIn("a")
+    const resolve = spyOn(signIn, "resolve")
+    signIns = { openai: signIn }
+    const call = await openDirectory()
+    const { run } = await openTool()
+    const [http, tool] = await Promise.all([read(call), run({ provider: "openai" })])
+    expect(http.providers).toEqual([codexOk])
+    expect(tool).toEqual({ version: 1, providers: [chatGPT] })
+    expect(resolve).toHaveBeenCalledTimes(1)
+    expect(paths()).toEqual(["/codex/usage"])
+  })
+
+  test("uses the HTTP cache and shares stale readings and retry times without provider error text", async () => {
+    signIns = { openai: codexSignIn("a") }
+    const { call, run } = await openTool()
+    expect((await read(call)).providers).toEqual([codexOk])
+    replies["/codex/usage"] = () => json({ error: "access-a for person@example.test" }, 429, { "retry-after": "900" })
+    now += 5 * MINUTE - 1
+    expect(await run()).toEqual({ version: 1, providers: [chatGPT] })
+    expect(paths()).toEqual(["/codex/usage"])
+
+    now += 1
+    const problem = { code: "rate_limited", message: "ChatGPT is limiting requests", retryAt: now + 15 * MINUTE } as const
+    expect(await run()).toEqual({ version: 1, providers: [{ ...chatGPT, status: "stale", problem }] })
+    now = problem.retryAt - 1
+    expect((await read(call)).providers).toEqual([{ ...codexOk, status: "stale", problem }])
+    expect(paths()).toEqual(["/codex/usage", "/codex/usage"])
+  })
+
+  test("a failed sign-in refresh exposes neither its cause nor the previous account's cached reading", async () => {
+    signIns = { openai: codexSignIn("a") }
+    const { call, run } = await openTool()
+    expect((await read(call)).providers).toEqual([codexOk])
+    signIns = {
+      openai: {
+        ...codexSignIn("b"),
+        resolve: async () => {
+          throw new Error("cred_b for person@example.test", { cause: new Error("refresh-b failed for account-b") })
+        },
+      },
+      openrouter: keySignIn("k"),
+    }
+    expect(await run()).toEqual({
+      version: 1,
+      providers: [
+        {
+          id: "openai",
+          name: "ChatGPT",
+          status: "error",
+          readAt: null,
+          account: { plan: null },
+          windows: [],
+          balances: [],
+          problem: {
+            code: "provider_error",
+            message: "ChatGPT's sign-in could not be refreshed",
+            retryAt: START + 5 * MINUTE,
+          },
+        },
+        openRouter,
+      ],
+    })
+    expect(paths()).toEqual(["/codex/usage", "/openrouter/credits", "/openrouter/key"])
+  })
+
+  test("an unexpected read failure reaches the caller as a safe error", async () => {
+    signIns = { openai: codexSignIn("a") }
+    timeout = () => {
+      throw new Error("access-a for person@example.test")
+    }
+    const { execute } = await openTool()
+    await expect(execute({ provider: "openai" })).rejects.toThrow(/^Could not read provider allowances$/)
+    expect(requests).toEqual([])
   })
 })
 

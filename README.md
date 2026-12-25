@@ -3,6 +3,25 @@
 An OpenCode server plugin that reports the plan, usage windows, resets and balances of the account
 OpenCode is using at each model provider.
 
+## Agent tool
+
+The server plugin registers `provider_allowances` with OpenCode. It works with
+Desktop closed. Call it with `{}` for all signed-in providers, or request a
+single provider with `{"provider":"openai"}` or `{"provider":"openrouter"}`.
+Only the requested providers are queried.
+
+The tool returns JSON text with the same version, usage windows and balances
+as the HTTP route below. It includes the plan and omits the account label.
+Agents with access to the tool can see usage and financial balances. A missing
+sign-in gives no entry for that provider. An empty list does not mean the
+account has exhausted its allowance.
+
+Check `status`, `readAt` and `problem` before reporting a figure. A `stale`
+reading is the last successful measurement. `unavailable` and `error` have
+no usable reading. For a partial result, report only the figures present.
+
+## HTTP route
+
 `GET /api/plugins/opencode-provider-allowances/allowances`, behind the server's password, returns
 `{ "version": 1, "providers": [...] }`. `src/types.ts` defines the response. Times are epoch
 milliseconds, and a value the provider did not give is null.
@@ -19,8 +38,9 @@ OpenCode configuration.
 
 ## When a provider is called
 
-- Only when the route is called, and at most once in 5 minutes for each sign-in, across every
-  project directory of the server process.
+- Only when the tool or route is called. They share in-flight requests and an
+  in-memory cache across every project directory in the server process. Each
+  sign-in is queried at most once in 5 minutes.
 - After a failure, not before `retryAt`: `Retry-After` when a 429 carries it, and otherwise 5 minutes,
   doubling to 1 hour, plus up to 20%. Never less than 5 minutes.
 - When a provider could not be read at all, its last good reading is returned as `stale`, with its own
