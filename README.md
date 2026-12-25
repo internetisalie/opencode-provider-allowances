@@ -74,18 +74,21 @@ Anyone who pulls the public image can read the JavaScript.
 
 1. Confirm CI passed on the merged `main` commit. Review the bundle and image layers before
    the first release. Check that they exclude source maps, source files, tests and build state.
-2. Choose the next suffix unused in both Git and GHCR for `vMAJOR.MINOR.PATCH-internetisalie.N`.
-   Start at `1` and omit leading zeros in `N`. For example, use `v0.1.0-internetisalie.1` if free.
+2. Prefix the version in the repository's `package.json` with `v`. For example, `0.1.0` uses
+   `v0.1.0`. Use stable `vMAJOR.MINOR.PATCH` tags with no leading zeros, prerelease suffixes
+   or build metadata. Check that the tag is unused in Git and GHCR.
 3. Push that Git tag on the verified commit. The workflow publishes only
    `ghcr.io/internetisalie/opencode-provider-allowances:<tag>`. The OCI version label drops the
    leading `v`; the revision label records the full commit SHA. Keep the repository private
    and leave npm unpublished.
-4. Make only this GHCR package public if needed. Pull from a clean client without credentials.
-   Verify the platform, labels, files and plugin import before selecting the image for the stack.
-   Stop if anonymous access is unavailable.
+4. GHCR package visibility applies to all versions. If public access is needed, obtain operator
+   authorization to expose all versions, including any existing private versions, before making
+   only this GHCR package public. Keep the source repository private. Pull from a clean client
+   without credentials. Verify the platform, labels, files and plugin import before selecting the
+   image for the stack. Stop if anonymous access is unavailable.
 
 The publisher refuses an existing tag. Only an authenticated lookup reporting the exact image
 reference as missing allows a push. If access fails or the result is unclear, resolve the failure
 and check GHCR before retrying. Re-run an unpublished release at the same version. If a fix
 requires moving the Git tag, obtain operator approval first. Never replace a published image;
-use a fresh suffix for changed bytes.
+for changed bytes, bump the version in `package.json` and release the matching new tag.
