@@ -81,9 +81,11 @@ Anyone who pulls the public image can read the JavaScript.
    `ghcr.io/internetisalie/opencode-provider-allowances:<tag>`. The OCI version label drops the
    leading `v`; the revision label records the full commit SHA. Keep the repository private
    and leave npm unpublished.
-4. Make only this GHCR package public if needed. Pull from a clean client without credentials.
-   Verify the platform, labels, files and plugin import before selecting the image for the stack.
-   Stop if anonymous access is unavailable.
+4. GHCR package visibility applies to all versions. If public access is needed, obtain operator
+   authorization to expose all versions, including any existing private versions, before making
+   only this GHCR package public. Keep the source repository private. Pull from a clean client
+   without credentials. Verify the platform, labels, files and plugin import before selecting the
+   image for the stack. Stop if anonymous access is unavailable.
 
 The publisher refuses an existing tag. Only an authenticated lookup reporting the exact image
 reference as missing allows a push. If access fails or the result is unclear, resolve the failure
