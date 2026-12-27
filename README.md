@@ -66,6 +66,33 @@ not an absolute http or https URL stops the plugin from starting.
 
 `bun install`, `bun test` and `bun run typecheck`.
 
+## Optional session announcements
+
+The same `server.js` bundle can notify a local command about new sessions. Leave
+`SESSION_ANNOUNCE_BIN` unset to keep the original allowances-only behavior. To
+enable announcements, set these variables in the server environment:
+
+| Variable | Value |
+| --- | --- |
+| `SESSION_ANNOUNCE_BIN` | Absolute path of the executable implementing `supervisor announce` |
+| `SESSION_ANNOUNCE_REGISTER` | Absolute working directory for resolving item IDs |
+| `SESSION_ANNOUNCE_KEY` | Session metadata key containing the lane, role and optional item |
+
+The command receives `--harness opencode`, `--session`, `--lane`, `--role`,
+`--launched-at` (UTC creation time), and where applicable `--parent-session`,
+`--dispatcher-session` and `--item`. It must tolerate identical repeats. It runs
+as the server user and must be trusted. No message content is read.
+
+Roots with a lane are leads unless marked by `run` and `step`, which require
+an explicit role. Children use their own agent and their root's lane. Assigned
+sessions can state an `item.id`. Forks and roots already marked by `workspace`
+or `dispatcherSessionID` are excluded. Missing lanes are counted in the log.
+
+Each activation listens for creation events at its location and scans the last
+14 days of sessions across locations once. A command failure logs a warning;
+the next activation retries eligible sessions. The source package also exports
+`./sessions` for standalone use. Enable only one entry for announcements.
+
 ## Release the plugin image
 
 The **Payload image** workflow builds a local linux/amd64 OCI image on pull requests. The

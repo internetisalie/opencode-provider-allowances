@@ -12,10 +12,12 @@
   "module": "server.ts",
   "exports": {
     ".": "./server.ts",
-    "./server": "./server.ts"
+    "./server": "./server.ts",
+    "./sessions": "./sessions.ts"
   },
   "files": [
     "server.ts",
+    "sessions.ts",
     "src/*.ts",
     "!src/*.test.ts"
   ],
