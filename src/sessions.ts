@@ -1,0 +1,166 @@
+import type { Context } from "@opencode/plugin/promise/plugin"
+import { execFile } from "node:child_process"
+import { isAbsolute } from "node:path"
+import { promisify } from "node:util"
+import { isRecord } from "./request"
+
+const run = promisify(execFile)
+const fortnight = 14 * 24 * 60 * 60 * 1000
+
+export interface Settings {
+  executable: string
+  register: string
+  metadataKey: string
+}
+
+export interface Session {
+  id: string
+  parentID?: string
+  fork?: unknown
+  agent?: string
+  time: { created: number }
+  metadata?: Record<string, unknown>
+}
+
+interface Host {
+  session: {
+    get(input: { sessionID: string }): Promise<Session>
+    list(input: { cursor?: string }): Promise<{ data: Session[]; cursor: { next?: string | null } }>
+  }
+  event: {
+    subscribe(options: { types: ["session.created"]; signal: AbortSignal }): AsyncIterable<{
+      data: { sessionID: string }
+    }>
+  }
+}
+
+type Send = (args: string[], signal: AbortSignal) => Promise<void>
+
+const text = (value: unknown) => typeof value === "string" && value.trim() ? value : undefined
+
+function fields(session: Session, key: string): Record<string, unknown> {
+  const value = session.metadata?.[key]
+  return isRecord(value) ? value : {}
+}
+
+// A fork copies metadata but has no parentID. A child can inherit every
+// annotation of its parent, including the parent's role and workflow step.
+export async function announcement(
+  current: Session,
+  key: string,
+  sessions: Host["session"],
+): Promise<string[] | "missing-lane" | undefined> {
+  let root = current
+  while (root.parentID) root = await sessions.get({ sessionID: root.parentID })
+  if (root.fork) return
+  const owner = fields(root, key)
+  if (!current.parentID && ("workspace" in owner || "dispatcherSessionID" in owner)) return
+  const lane = text(owner.lane)
+  if (!lane) return "missing-lane"
+  const workflow = "run" in owner && "step" in owner
+  const role = current.parentID ? text(current.agent) : workflow ? text(owner.role) : "lead"
+  if (!role) return
+
+  const args = [
+    "supervisor", "announce", "--harness", "opencode",
+    "--session", current.id,
+    "--lane", lane,
+    "--role", role,
+    "--launched-at", new Date(current.time.created).toISOString(),
+  ]
+  if (current.parentID) {
+    args.push("--parent-session", current.parentID, "--dispatcher-session", root.id)
+  }
+  if (current.parentID || workflow) {
+    const item = fields(current, key).item
+    const id = isRecord(item) && text(item.id)
+    if (id) args.push("--item", id)
+  }
+  return args
+}
+
+export function start(
+  host: Host,
+  key: string,
+  send: Send,
+  warn: (message: string) => void = console.warn,
+) {
+  const controller = new AbortController()
+  const { signal } = controller
+  const cutoff = Date.now() - fortnight
+  const seen = new Set<string>()
+  let missing = 0
+
+  async function handle(id: string, known?: Session) {
+    if (signal.aborted || seen.has(id)) return
+    seen.add(id)
+    try {
+      const session = known ?? await host.session.get({ sessionID: id })
+      const args = await announcement(session, key, host.session)
+      if (signal.aborted) return
+      if (args === "missing-lane") {
+        warn(`session announcements: skipped ${++missing} without a lane`)
+      } else if (args) {
+        await send(args, signal)
+      }
+    } catch {
+      // Never log command arguments, stderr or metadata.
+      if (!signal.aborted) warn(`session announcements: failed for ${id}`)
+    }
+  }
+
+  // One live consumer and one inventory consumer, so slow startup deliveries
+  // cannot put a new session behind the whole inventory.
+  async function live() {
+    const events = host.event.subscribe({ types: ["session.created"], signal })
+    for await (const event of events) {
+      if (signal.aborted) return
+      await handle(event.data.sessionID)
+    }
+  }
+
+  async function inventory() {
+    let cursor: string | undefined
+    do {
+      const page = await host.session.list({ cursor })
+      // Pages are ordered by update time, not creation time.
+      for (const session of page.data) {
+        if (signal.aborted) return
+        if (session.time.created >= cutoff) await handle(session.id, session)
+      }
+      cursor = page.cursor.next ?? undefined
+    } while (cursor && !signal.aborted)
+  }
+
+  for (const task of [live, inventory]) {
+    void task().catch(() => {
+      if (!signal.aborted) warn(`session announcements: ${task.name} stopped`)
+    })
+  }
+  return () => controller.abort()
+}
+
+export function command(settings: Settings): Send {
+  return async (args, signal) => {
+    await run(settings.executable, args, {
+      cwd: settings.register,
+      signal,
+      timeout: 15_000,
+    })
+  }
+}
+
+export default {
+  id: "session-announcements",
+  async setup(host: Context) {
+    // Only the server operator selects the executable and working directory.
+    const executable = process.env.SESSION_ANNOUNCE_BIN
+    const register = process.env.SESSION_ANNOUNCE_REGISTER
+    const metadataKey = text(process.env.SESSION_ANNOUNCE_KEY)
+    if (!executable || !isAbsolute(executable) || !register || !isAbsolute(register) || !metadataKey) {
+      console.warn("session announcements: configure the executable, register directory and metadata key")
+      return
+    }
+    return start(host, metadataKey, command({ executable, register, metadataKey }))
+  },
+}

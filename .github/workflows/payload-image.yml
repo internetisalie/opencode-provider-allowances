@@ -31,11 +31,13 @@ jobs:
           bun test
           bun run typecheck
           bun build server.ts --target=bun --format=esm --outfile="$RUNNER_TEMP/server.js"
+          bun build sessions.ts --target=bun --format=esm --outfile="$RUNNER_TEMP/sessions.js"
 
           umask 022
           context="$RUNNER_TEMP/payload"
           mkdir -- "$context"
           install -m 0644 -- "$RUNNER_TEMP/server.js" "$context/server.js"
+          install -m 0644 -- "$RUNNER_TEMP/sessions.js" "$context/sessions.js"
           printf '%s' '{"type":"module","main":"server.js"}' > "$context/package.json"
       - &setup-buildx
         uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
