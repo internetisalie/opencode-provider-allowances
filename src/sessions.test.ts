@@ -173,6 +173,27 @@ test("simultaneous directory scans share the inventory slot and coalesce overlap
   expect(peak).toBe(1)
 })
 
+test("only the sending location warns and stopped queued work passes to a replacement", async () => {
+  const release = Promise.withResolvers<void>()
+  const done = Promise.withResolvers<void>()
+  const warnings: string[] = []
+  const scan = (id: string, send: () => Promise<void>) => start({
+    session: { ...host, async list() { return { data: [{ ...lead, id }], cursor: {} } } },
+    event: { async *subscribe() {} },
+  }, "work", send, message => warnings.push(message))
+  const fail = async () => { await release.promise; throw new Error() }
+  const owner = scan("busy", fail)
+  const waiter = scan("busy", fail)
+  const queued = scan("queued", fail)
+  const replacement = scan("queued", async () => done.resolve())
+  await new Promise<void>(resolve => setImmediate(resolve))
+  queued()
+  release.resolve()
+  await done.promise
+  for (const stop of [owner, waiter, replacement]) stop()
+  expect(warnings).toEqual(["session announcements: failed for busy"])
+})
+
 test("command runs in the register and preserves each argument literally", async () => {
   const register = mkdtempSync(join(tmpdir(), "announcements-"))
   try {

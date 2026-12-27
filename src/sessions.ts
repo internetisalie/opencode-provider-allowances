@@ -39,22 +39,26 @@ type Send = (args: string[], signal: AbortSignal) => Promise<void>
 // command slot across the process, including concurrent location activations.
 const slots = Symbol.for("session-announcements/commands/v1")
 interface Commands {
-  live: Promise<void>
-  inventory: Promise<void>
-  active: Map<string, Promise<void>>
+  live: Promise<unknown>
+  inventory: Promise<unknown>
+  active: Map<string, Promise<boolean>>
 }
 
-function schedule(id: string, source: "live" | "inventory", work: () => Promise<void>) {
+async function schedule(id: string, source: "live" | "inventory", work: () => Promise<boolean>): Promise<void> {
   const global = globalThis as { [slots]?: Commands }
   const commands: Commands = global[slots] ??= {
     live: Promise.resolve(), inventory: Promise.resolve(), active: new Map(),
   }
   const existing = commands.active.get(id)
-  if (existing) return existing
+  if (existing) {
+    // Only the owner reports failure. Take over if it stopped before sending.
+    if (!(await existing.catch(() => true))) await schedule(id, source, work)
+    return
+  }
   const task = commands[source].then(work).finally(() => commands.active.delete(id))
   commands.active.set(id, task)
   commands[source] = task.catch(() => {})
-  return task
+  await task
 }
 
 const text = (value: unknown) => typeof value === "string" && value.trim() ? value : undefined
@@ -123,7 +127,9 @@ export function start(
         warn(`session announcements: skipped ${++missing} without a lane`)
       } else if (args) {
         await schedule(id, source, async () => {
-          if (!signal.aborted) await send(args, signal)
+          if (signal.aborted) return false
+          await send(args, signal)
+          return true
         })
       }
     } catch {
