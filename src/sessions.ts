@@ -10,7 +10,6 @@ const fortnight = 14 * 24 * 60 * 60 * 1000
 export interface Settings {
   executable: string
   register: string
-  metadataKey: string
 }
 
 export interface Session {
@@ -161,6 +160,6 @@ export default {
       console.warn("session announcements: configure the executable, register directory and metadata key")
       return
     }
-    return start(host, metadataKey, command({ executable, register, metadataKey }))
+    return start(host, metadataKey, command({ executable, register }))
   },
 }

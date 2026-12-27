@@ -10,4 +10,4 @@ LABEL org.opencontainers.image.source="${SOURCE}" \
       org.opencontainers.image.version="${VERSION}" \
       org.opencontainers.image.title="${TITLE}"
 
-COPY --chmod=0644 server.js sessions.js package.json /
+COPY --chmod=0644 server.js package.json /
