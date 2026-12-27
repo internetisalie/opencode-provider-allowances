@@ -117,6 +117,32 @@ test("live children retain the agent at creation even if the stored agent change
   ])
 })
 
+test("live imports use stored creation time and exclude forks and old sessions", async () => {
+  const calls: string[][] = []
+  const done = Promise.withResolvers<void>()
+  const stop = start({
+    session: {
+      ...host,
+      async get({ sessionID: id }) {
+        if (id === "fork") return { ...lead, id, fork: { sessionID: "other" } }
+        if (id === "old") return { ...lead, id, time: { created: 0 } }
+        return lead
+      },
+    },
+    event: {
+      async *subscribe() {
+        for (const sessionID of ["fork", "old", lead.id]) {
+          yield { created: now + 1000, data: { sessionID, metadata: lead.metadata } }
+        }
+        done.resolve()
+      },
+    },
+  }, "work", async args => { calls.push(args) })
+  await done.promise
+  stop()
+  expect(calls).toEqual([expected("root", "project.design", "lead")])
+})
+
 test("simultaneous directory scans share the inventory slot and coalesce overlapping IDs", async () => {
   const entered = Promise.withResolvers<void>()
   const release = Promise.withResolvers<void>()

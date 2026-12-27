@@ -28,7 +28,6 @@ interface Host {
   }
   event: {
     subscribe(options: { types: ["session.created"]; signal: AbortSignal }): AsyncIterable<{
-      created: number
       data: { sessionID: string; parentID?: string; agent?: string; metadata?: Record<string, unknown> }
     }>
   }
@@ -115,7 +114,7 @@ export function start(
 
   async function handle(session: Session, source: "live" | "inventory") {
     const id = session.id
-    if (signal.aborted || seen.has(id)) return
+    if (signal.aborted || seen.has(id) || session.fork || session.time.created < cutoff) return
     seen.add(id)
     try {
       const args = await announcement(session, key, host.session)
@@ -140,7 +139,14 @@ export function start(
     for await (const event of events) {
       if (signal.aborted) return
       const { sessionID: id, agent, metadata, parentID } = event.data
-      await handle({ id, agent, metadata, parentID, time: { created: event.created } }, "live")
+      // Imports publish creation events too. Only the committed row carries
+      // the original creation time and fork marker. Keep the agent at creation.
+      try {
+        const { time, fork } = await host.session.get({ sessionID: id })
+        await handle({ id, agent, metadata, parentID, time, fork }, "live")
+      } catch {
+        if (!signal.aborted) warn(`session announcements: failed for ${id}`)
+      }
     }
   }
 
@@ -151,7 +157,7 @@ export function start(
       // Pages are ordered by update time, not creation time.
       for (const session of page.data) {
         if (signal.aborted) return
-        if (session.time.created >= cutoff) await handle(session, "inventory")
+        await handle(session, "inventory")
       }
       cursor = page.cursor.next ?? undefined
     } while (cursor && !signal.aborted)
