@@ -28,12 +28,35 @@ interface Host {
   }
   event: {
     subscribe(options: { types: ["session.created"]; signal: AbortSignal }): AsyncIterable<{
-      data: { sessionID: string }
+      created: number
+      data: { sessionID: string; parentID?: string; agent?: string; metadata?: Record<string, unknown> }
     }>
   }
 }
 
 type Send = (args: string[], signal: AbortSignal) => Promise<void>
+
+// Modules are evaluated per location. Share one live and one inventory
+// command slot across the process, including concurrent location activations.
+const slots = Symbol.for("session-announcements/commands/v1")
+interface Commands {
+  live: Promise<void>
+  inventory: Promise<void>
+  active: Map<string, Promise<void>>
+}
+
+function schedule(id: string, source: "live" | "inventory", work: () => Promise<void>) {
+  const global = globalThis as { [slots]?: Commands }
+  const commands: Commands = global[slots] ??= {
+    live: Promise.resolve(), inventory: Promise.resolve(), active: new Map(),
+  }
+  const existing = commands.active.get(id)
+  if (existing) return existing
+  const task = commands[source].then(work).finally(() => commands.active.delete(id))
+  commands.active.set(id, task)
+  commands[source] = task.catch(() => {})
+  return task
+}
 
 const text = (value: unknown) => typeof value === "string" && value.trim() ? value : undefined
 
@@ -90,17 +113,19 @@ export function start(
   const seen = new Set<string>()
   let missing = 0
 
-  async function handle(id: string, known?: Session) {
+  async function handle(session: Session, source: "live" | "inventory") {
+    const id = session.id
     if (signal.aborted || seen.has(id)) return
     seen.add(id)
     try {
-      const session = known ?? await host.session.get({ sessionID: id })
       const args = await announcement(session, key, host.session)
       if (signal.aborted) return
       if (args === "missing-lane") {
         warn(`session announcements: skipped ${++missing} without a lane`)
       } else if (args) {
-        await send(args, signal)
+        await schedule(id, source, async () => {
+          if (!signal.aborted) await send(args, signal)
+        })
       }
     } catch {
       // Never log command arguments, stderr or metadata.
@@ -114,7 +139,8 @@ export function start(
     const events = host.event.subscribe({ types: ["session.created"], signal })
     for await (const event of events) {
       if (signal.aborted) return
-      await handle(event.data.sessionID)
+      const { sessionID: id, agent, metadata, parentID } = event.data
+      await handle({ id, agent, metadata, parentID, time: { created: event.created } }, "live")
     }
   }
 
@@ -125,7 +151,7 @@ export function start(
       // Pages are ordered by update time, not creation time.
       for (const session of page.data) {
         if (signal.aborted) return
-        if (session.time.created >= cutoff) await handle(session.id, session)
+        if (session.time.created >= cutoff) await handle(session, "inventory")
       }
       cursor = page.cursor.next ?? undefined
     } while (cursor && !signal.aborted)

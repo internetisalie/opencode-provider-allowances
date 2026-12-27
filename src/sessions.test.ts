@@ -77,7 +77,7 @@ test("live events overlap a paged scan; failed calls retry on reload only", asyn
       event: {
         async *subscribe(options) {
           subscribed = options.signal
-          yield { data: { sessionID: lead.id } }
+          yield { created: now, data: { sessionID: lead.id, metadata: lead.metadata } }
         },
       },
     }, "work", async args => {
@@ -98,6 +98,53 @@ test("live events overlap a paged scan; failed calls retry on reload only", asyn
     expect(logs.includes("session announcements: failed for root")).toBe(fail)
     expect(logs.join(" ")).not.toContain("private diagnostic")
   }
+})
+
+test("live children retain the agent at creation even if the stored agent changed", async () => {
+  const sent = Promise.withResolvers<string[]>()
+  const stop = start({
+    session: host,
+    event: {
+      async *subscribe() {
+        yield { created: now, data: { sessionID: child.id, parentID: lead.id, agent: "original" } }
+      },
+    },
+  }, "work", async args => sent.resolve(args))
+  const args = await sent.promise
+  stop()
+  expect(args).toEqual([
+    ...expected("child", "project.design", "original"), "--parent-session", "root", "--dispatcher-session", "root",
+  ])
+})
+
+test("simultaneous directory scans share the inventory slot and coalesce overlapping IDs", async () => {
+  const entered = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  const complete = Promise.withResolvers<void>()
+  const calls: string[] = []
+  let concurrent = 0
+  let peak = 0
+  const scan = (id: string) => start({
+    session: { ...host, async list() { return { data: [{ ...lead, id }], cursor: {} } } },
+    event: { async *subscribe() {} },
+  }, "work", async args => {
+    calls.push(args[args.indexOf("--session") + 1]!)
+    peak = Math.max(peak, ++concurrent)
+    entered.resolve()
+    await release.promise
+    concurrent--
+    if (calls.includes("second")) complete.resolve()
+  })
+  const first = scan("first")
+  await entered.promise
+  const duplicate = scan("first")
+  const second = scan("second")
+  await new Promise<void>(resolve => setImmediate(resolve))
+  release.resolve()
+  await complete.promise
+  for (const stop of [first, duplicate, second]) stop()
+  expect(calls).toEqual(["first", "second"])
+  expect(peak).toBe(1)
 })
 
 test("command runs in the register and preserves each argument literally", async () => {
