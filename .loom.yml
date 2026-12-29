@@ -1,0 +1,30 @@
+dispatch:
+  base: loom/loom-base
+
+profile:
+  project: { name: loom, repository: loom/loom, subPath: "" }
+  seats: [implementer, implementer-strong, planner, reader, reviewer]
+  repository:
+    description: >-
+      OpenCode server plugin reporting remaining provider allowances and optional
+      session announcements.
+    contractPath:
+      - contracts/default.md
+      - contracts/typescript/base.md
+  registers:
+    backlog: { repository: loom, subPath: docs/backlog/delivery }
+  stack:
+    language: typescript
+    technologies: []
+    build: { cmd: bun install --frozen-lockfile && bun run typecheck }
+    test:
+      unit: { cmd: bun test }
+    debug: { cmd: none }
+    lint: { cmd: bun run typecheck }
+
+  agents:
+    opencode:
+      implementer:        { model: antigravity-acp/gemini-4-neon, mode: subagent, reasoningEffort: high }
+      implementer-strong: { model: antigravity-acp/gemini-4-neon, mode: subagent, reasoningEffort: xhigh }
+      planner:            { model: antigravity-acp/gemini-4-carbon, mode: subagent, reasoningEffort: high }
+      reviewer:           { model: antigravity-acp/gemini-4-carbon, mode: subagent, reasoningEffort: high }
